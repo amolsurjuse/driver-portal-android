@@ -1,0 +1,276 @@
+package com.electrahub.driverportal
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.electrahub.driverportal.data.model.*
+import com.electrahub.driverportal.data.repository.AppContainer
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+data class DriverPortalUiState(
+    val bootstrapped: Boolean = true,
+    val authenticated: Boolean = false,
+    val email: String = "",
+    val loading: Boolean = false,
+    val error: String? = null,
+    val stations: List<StationLocation> = emptyList(),
+    val activeSession: LiveChargingSession? = null,
+    val dashboard: DashboardResponse = DashboardResponse(),
+    val history: List<ChargingSessionReceipt> = emptyList(),
+    val paymentMethods: List<PaymentMethod> = emptyList(),
+    val subscriptions: List<SubscriptionPlan> = emptyList(),
+    val notifications: List<DriverNotification> = emptyList(),
+    val chatMessages: List<ChatMessage> = emptyList(),
+    val chatThreadId: String? = null
+)
+
+class AppViewModel(
+    private val container: AppContainer = AppContainer()
+) : ViewModel() {
+    private val _state = MutableStateFlow(DriverPortalUiState())
+    val state: StateFlow<DriverPortalUiState> = _state
+    private var streamJob: Job? = null
+    private var chatStreamJob: Job? = null
+
+    fun login(email: String, password: String) {
+        launchLoading {
+            val response = container.auth.login(email, password)
+            container.setToken(response.bearerToken)
+            _state.update { it.copy(authenticated = response.bearerToken != null, email = response.email ?: email) }
+            refreshAll()
+            connectActiveStream()
+        }
+    }
+
+    fun demoMode() {
+        _state.update {
+            it.copy(
+                authenticated = true,
+                email = "driver@electrahub.net",
+                stations = sampleStations(),
+                activeSession = sampleActiveSession(),
+                dashboard = DashboardResponse(totalSessions = 12, energyKwh = 246.7, totalCostUsd = 94.18, co2SavedKg = 118.4),
+                history = sampleReceipts(),
+                paymentMethods = listOf(PaymentMethod("card-demo", "Visa", "4242", 12, 2028, true)),
+                subscriptions = listOf(SubscriptionPlan("NEW_USER_20_OFF_500KWH_1Y", "New Driver 20% Charging Discount", "20% off eligible charging", 0.0, 500.0, "KWH", true)),
+                notifications = listOf(DriverNotification("n1", "Charging update", "Your active session is running normally.", "Now"))
+            )
+        }
+    }
+
+    fun logout() {
+        streamJob?.cancel()
+        chatStreamJob?.cancel()
+        container.setToken(null)
+        _state.value = DriverPortalUiState()
+    }
+
+    fun refreshAll() {
+        viewModelScope.launch {
+            refreshStations()
+            refreshActiveSession()
+            refreshDashboard()
+            refreshHistory()
+            refreshPayments()
+            refreshSubscriptions()
+            refreshNotifications()
+        }
+    }
+
+    fun refreshStations() = viewModelScope.launch {
+        runCatching { container.stations.all() }
+            .onSuccess { stations -> _state.update { it.copy(stations = stations) } }
+            .onFailure { keepSampleStations(it) }
+    }
+
+    fun refreshActiveSession() = viewModelScope.launch {
+        runCatching { container.charging.activeSessions().firstOrNull() }
+            .onSuccess { session -> _state.update { it.copy(activeSession = session) } }
+            .onFailure { setError(it) }
+    }
+
+    fun startCharging(station: StationLocation, connector: ConnectorSummary) {
+        launchLoading {
+            container.charging.startSession(
+                chargerId = station.primaryChargerId,
+                locationId = station.id,
+                connectorId = connector.id,
+                connectorNumber = connector.id.takeLastWhile { it.isDigit() }.toIntOrNull(),
+                connectorType = connector.type.name,
+                paymentMethod = "CARD"
+            )
+            refreshActiveSession()
+            connectActiveStream()
+        }
+    }
+
+    fun stopCharging() {
+        val id = _state.value.activeSession?.id ?: return
+        launchLoading {
+            container.charging.stopSession(id)
+            refreshActiveSession()
+        }
+    }
+
+    fun connectActiveStream() {
+        streamJob?.cancel()
+        streamJob = viewModelScope.launch {
+            container.charging.activeStream().collect { event ->
+                val data = event.data
+                val session = container.charging.decodeSession(data)
+                val sessions = container.charging.decodeSessionList(data)
+                when {
+                    session != null -> _state.update { it.copy(activeSession = session) }
+                    sessions != null -> _state.update { it.copy(activeSession = sessions.firstOrNull()) }
+                }
+            }
+        }
+    }
+
+    fun sendChatMessage(content: String) {
+        val trimmed = content.trim()
+        if (trimmed.isEmpty()) return
+        val current = _state.value
+        val localMessage = ChatMessage("local-${System.currentTimeMillis()}", "USER", trimmed)
+        _state.update { it.copy(chatMessages = it.chatMessages + localMessage) }
+        viewModelScope.launch {
+            runCatching {
+                val context = ChatContext(
+                    screen = "android-driver-portal",
+                    sessionId = current.activeSession?.id,
+                    chargerId = current.activeSession?.simulator?.chargerId,
+                    connectorId = current.activeSession?.connectorId
+                )
+                val response = container.aiChat.sendMessage(trimmed, current.chatThreadId, context)
+                _state.update { it.copy(chatThreadId = response.threadId) }
+                connectChatStream(response.threadId, response.messageId)
+            }.onFailure { error ->
+                _state.update {
+                    it.copy(chatMessages = it.chatMessages + ChatMessage("error-${System.currentTimeMillis()}", "ASSISTANT", error.message ?: "Unable to reach Sparky."))
+                }
+            }
+        }
+    }
+
+    private fun connectChatStream(threadId: String, sinceMessageId: String) {
+        chatStreamJob?.cancel()
+        chatStreamJob = viewModelScope.launch {
+            container.aiChat.messageStream(threadId, sinceMessageId).collect { event ->
+                if (event.data.isNotBlank()) {
+                    _state.update {
+                        it.copy(chatMessages = it.chatMessages + ChatMessage("ai-${System.currentTimeMillis()}", "ASSISTANT", event.data))
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun refreshDashboard() {
+        runCatching { container.charging.dashboard() }
+            .onSuccess { dashboard -> _state.update { it.copy(dashboard = dashboard) } }
+    }
+
+    private suspend fun refreshHistory() {
+        runCatching { container.charging.history() }
+            .onSuccess { history -> _state.update { it.copy(history = history) } }
+    }
+
+    private suspend fun refreshPayments() {
+        runCatching { container.payments.methods() }
+            .onSuccess { methods -> _state.update { it.copy(paymentMethods = methods) } }
+    }
+
+    private suspend fun refreshSubscriptions() {
+        runCatching { container.subscriptions.myPlans() }
+            .onSuccess { subscriptions -> _state.update { it.copy(subscriptions = subscriptions) } }
+    }
+
+    private suspend fun refreshNotifications() {
+        runCatching { container.notifications.notifications() }
+            .onSuccess { notifications -> _state.update { it.copy(notifications = notifications) } }
+    }
+
+    private fun launchLoading(block: suspend () -> Unit) {
+        viewModelScope.launch {
+            _state.update { it.copy(loading = true, error = null) }
+            runCatching { block() }
+                .onFailure { setError(it) }
+            _state.update { it.copy(loading = false) }
+        }
+    }
+
+    private fun setError(error: Throwable) {
+        _state.update { it.copy(error = error.message ?: "Something went wrong") }
+    }
+
+    private fun keepSampleStations(error: Throwable) {
+        _state.update {
+            it.copy(
+                error = error.message,
+                stations = if (it.stations.isEmpty()) sampleStations() else it.stations
+            )
+        }
+    }
+
+    private fun sampleStations() = listOf(
+        StationLocation(
+            id = "US*EHB*LOC*SFO001",
+            name = "San Francisco Marina",
+            address = "Marina Blvd",
+            city = "San Francisco",
+            state = "CA",
+            postalCode = "94123",
+            latitude = 37.8079,
+            longitude = -122.4313,
+            connectors = listOf(ConnectorSummary("CON-SFO-001", ConnectorType.CCS2, 150, ConnectorStatus.AVAILABLE, 0.49)),
+            status = StationStatus.AVAILABLE,
+            operatingHours = "24/7",
+            chargerIds = listOf("EH-SFO-CHG-001")
+        )
+    )
+
+    private fun sampleActiveSession() = LiveChargingSession(
+        id = "demo-session",
+        stationId = "US*EHB*LOC*SFO001",
+        stationName = "San Francisco Marina",
+        connectorId = "CON-SFO-001",
+        connectorType = "CCS1",
+        startedAt = "2026-07-05T14:00:00Z",
+        energyDeliveredKwh = 8.4,
+        currentPowerKw = 44.0,
+        estimatedCost = 6.85,
+        status = LiveSessionStatus.CHARGING,
+        idleFeeEnabled = true,
+        idleFeePerMinute = 2.0,
+        simulator = SimulatorAccess(
+            url = "https://api.electrahub.net/ocpp-simulator-ui/?chargerId=EH-SFO-CHG-001&connectorId=CON-SFO-001&sessionId=demo-session",
+            securityCode = "4821",
+            chargerId = "EH-SFO-CHG-001",
+            connectorId = "CON-SFO-001",
+            sessionId = "demo-session"
+        )
+    )
+
+    private fun sampleReceipts() = listOf(
+        ChargingSessionReceipt(
+            sessionId = "demo-receipt",
+            station = "San Francisco Marina",
+            connector = "CON-SFO-001",
+            startedAt = "2026-07-05T13:00:00Z",
+            endedAt = "2026-07-05T13:32:00Z",
+            energyKwh = 21.2,
+            tariffPerKwh = 0.49,
+            taxesUsd = 0.84,
+            costUsd = 11.23,
+            idleSeconds = 0,
+            idleFee = 0.0,
+            subscriptionDiscountAmount = 2.18,
+            subscriptionPlanName = "New Driver 20% Charging Discount",
+            paymentMethod = "CARD",
+            status = "Completed"
+        )
+    )
+}
