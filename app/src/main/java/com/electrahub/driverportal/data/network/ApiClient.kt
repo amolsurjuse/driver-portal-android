@@ -78,6 +78,10 @@ class ApiClient(
         Unit
     }
 
+    suspend fun <T> delete(baseUrl: String, path: String, serializer: KSerializer<T>): T {
+        return request(baseUrl, path, "DELETE", null, serializer)
+    }
+
     private fun execute(baseUrl: String, path: String, method: String, bodyJson: String?): String {
         val url = "${baseUrl.trimEnd('/')}/${path.trimStart('/')}"
         val mediaType = "application/json; charset=utf-8".toMediaType()
@@ -93,6 +97,7 @@ class ApiClient(
         when (method) {
             "GET" -> requestBuilder.get()
             "POST" -> requestBuilder.post(body ?: ByteArray(0).toRequestBody(mediaType))
+            "DELETE" -> requestBuilder.delete()
             else -> requestBuilder.method(method, body)
         }
 
@@ -105,4 +110,3 @@ class ApiClient(
         }
     }
 }
-

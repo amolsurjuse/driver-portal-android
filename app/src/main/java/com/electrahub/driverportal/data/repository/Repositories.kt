@@ -48,6 +48,39 @@ class StationRepository(
         api.getList(config.stationBaseUrl, "api/v1/stations?page=$page&size=$size", StationLocation.serializer())
 }
 
+class ChargerPreferenceRepository(
+    private val api: ApiClient,
+    private val config: AppConfig
+) {
+    suspend fun preferences(): ChargerPreferencesResponse =
+        api.get(config.userBaseUrl, "api/v1/charger-preferences", ChargerPreferencesResponse.serializer())
+
+    suspend fun recordRecent(station: StationLocation): ChargerPreferencesResponse =
+        api.post(
+            config.userBaseUrl,
+            "api/v1/charger-preferences/recent",
+            station,
+            StationLocation.serializer(),
+            ChargerPreferencesResponse.serializer()
+        )
+
+    suspend fun addFavorite(station: StationLocation): ChargerPreferencesResponse =
+        api.post(
+            config.userBaseUrl,
+            "api/v1/charger-preferences/favorites",
+            station,
+            StationLocation.serializer(),
+            ChargerPreferencesResponse.serializer()
+        )
+
+    suspend fun removeFavorite(stationId: String): ChargerPreferencesResponse =
+        api.delete(
+            config.userBaseUrl,
+            "api/v1/charger-preferences/favorites/$stationId",
+            ChargerPreferencesResponse.serializer()
+        )
+}
+
 class ChargingRepository(
     private val api: ApiClient,
     private val sse: SseClient,
@@ -165,6 +198,7 @@ class AppContainer(
 
     val auth = AuthRepository(api, config)
     val stations = StationRepository(api, config)
+    val chargerPreferences = ChargerPreferenceRepository(api, config)
     val charging = ChargingRepository(api, sse, config)
     val payments = PaymentRepository(api, config)
     val subscriptions = SubscriptionRepository(api, config)

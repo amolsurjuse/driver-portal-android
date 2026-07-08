@@ -17,6 +17,8 @@ data class DriverPortalUiState(
     val loading: Boolean = false,
     val error: String? = null,
     val stations: List<StationLocation> = emptyList(),
+    val recentStations: List<StationLocation> = emptyList(),
+    val favoriteStations: List<StationLocation> = emptyList(),
     val activeSession: LiveChargingSession? = null,
     val dashboard: DashboardResponse = DashboardResponse(),
     val history: List<ChargingSessionReceipt> = emptyList(),
@@ -71,6 +73,7 @@ class AppViewModel(
     fun refreshAll() {
         viewModelScope.launch {
             refreshStations()
+            refreshChargerPreferences()
             refreshActiveSession()
             refreshDashboard()
             refreshHistory()
@@ -86,6 +89,12 @@ class AppViewModel(
             .onFailure { keepSampleStations(it) }
     }
 
+    fun refreshChargerPreferences() = viewModelScope.launch {
+        runCatching { container.chargerPreferences.preferences() }
+            .onSuccess { preferences -> applyChargerPreferences(preferences) }
+            .onFailure { /* Keep local cache when preference sync is unavailable. */ }
+    }
+
     fun refreshActiveSession() = viewModelScope.launch {
         runCatching { container.charging.activeSessions().firstOrNull() }
             .onSuccess { session -> _state.update { it.copy(activeSession = session) } }
@@ -93,6 +102,7 @@ class AppViewModel(
     }
 
     fun startCharging(station: StationLocation, connector: ConnectorSummary) {
+        recordRecentStation(station)
         launchLoading {
             container.charging.startSession(
                 chargerId = station.primaryChargerId,
@@ -104,6 +114,38 @@ class AppViewModel(
             )
             refreshActiveSession()
             connectActiveStream()
+        }
+    }
+
+    fun recordRecentStation(station: StationLocation) {
+        _state.update { current ->
+            val updated = (listOf(station) + current.recentStations.filterNot { it.id == station.id }).take(10)
+            current.copy(recentStations = updated)
+        }
+        viewModelScope.launch {
+            runCatching { container.chargerPreferences.recordRecent(station) }
+                .onSuccess { applyChargerPreferences(it) }
+        }
+    }
+
+    fun toggleFavoriteStation(station: StationLocation) {
+        val shouldAdd = _state.value.favoriteStations.none { it.id == station.id }
+        _state.update { current ->
+            val exists = current.favoriteStations.any { it.id == station.id }
+            val updated = if (exists) {
+                current.favoriteStations.filterNot { it.id == station.id }
+            } else {
+                listOf(station) + current.favoriteStations
+            }
+            current.copy(favoriteStations = updated)
+        }
+        viewModelScope.launch {
+            val result = if (shouldAdd) {
+                runCatching { container.chargerPreferences.addFavorite(station) }
+            } else {
+                runCatching { container.chargerPreferences.removeFavorite(station.id) }
+            }
+            result.onSuccess { applyChargerPreferences(it) }
         }
     }
 
@@ -211,6 +253,15 @@ class AppViewModel(
             it.copy(
                 error = error.message,
                 stations = if (it.stations.isEmpty()) sampleStations() else it.stations
+            )
+        }
+    }
+
+    private fun applyChargerPreferences(preferences: ChargerPreferencesResponse) {
+        _state.update {
+            it.copy(
+                recentStations = preferences.recentStations.take(10),
+                favoriteStations = preferences.favoriteStations
             )
         }
     }

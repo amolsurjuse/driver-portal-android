@@ -25,6 +25,12 @@ data class StationLocation(
 }
 
 @Serializable
+data class ChargerPreferencesResponse(
+    val recentStations: List<StationLocation> = emptyList(),
+    val favoriteStations: List<StationLocation> = emptyList()
+)
+
+@Serializable
 data class ConnectorSummary(
     val id: String,
     val type: ConnectorType = ConnectorType.CCS2,

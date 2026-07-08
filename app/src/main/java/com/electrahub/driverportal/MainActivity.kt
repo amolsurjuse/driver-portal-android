@@ -1,7 +1,5 @@
 package com.electrahub.driverportal
 
-import android.content.Intent
-import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -28,8 +26,7 @@ class MainActivity : ComponentActivity() {
                 val state by viewModel.state.collectAsStateWithLifecycle()
                 DriverPortalApp(
                     state = state,
-                    viewModel = viewModel,
-                    openUrl = { url -> startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                    viewModel = viewModel
                 )
             }
         }
@@ -47,8 +44,7 @@ private enum class Tab(val label: String, val icon: ImageVector) {
 @Composable
 private fun DriverPortalApp(
     state: DriverPortalUiState,
-    viewModel: AppViewModel,
-    openUrl: (String) -> Unit
+    viewModel: AppViewModel
 ) {
     if (!state.authenticated) {
         AuthScreen(
@@ -94,16 +90,18 @@ private fun DriverPortalApp(
             when (selectedTab) {
                 Tab.Map -> MapScreen(
                     stations = state.stations,
+                    recentStations = state.recentStations,
+                    favoriteStations = state.favoriteStations,
                     loading = state.loading,
                     onRefresh = viewModel::refreshStations,
+                    onToggleFavorite = viewModel::toggleFavoriteStation,
                     onStartCharging = viewModel::startCharging
                 )
                 Tab.Dashboard -> DashboardScreen(state)
                 Tab.Charging -> ChargingScreen(
                     session = state.activeSession,
                     loading = state.loading,
-                    onStop = viewModel::stopCharging,
-                    openUrl = openUrl
+                    onStop = viewModel::stopCharging
                 )
                 Tab.Payments -> PaymentsScreen(state.paymentMethods, state.history)
                 Tab.More -> MoreRouter(

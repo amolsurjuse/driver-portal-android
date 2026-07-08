@@ -1,16 +1,24 @@
 package com.electrahub.driverportal.ui.screens
 
+import android.annotation.SuppressLint
+import android.net.Uri
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BatteryChargingFull
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.electrahub.driverportal.data.model.LiveChargingSession
 import com.electrahub.driverportal.data.model.SimulatorAccess
 import com.electrahub.driverportal.ui.components.EmptyState
@@ -22,9 +30,10 @@ import com.electrahub.driverportal.ui.components.StatusPill
 fun ChargingScreen(
     session: LiveChargingSession?,
     loading: Boolean,
-    onStop: () -> Unit,
-    openUrl: (String) -> Unit
+    onStop: () -> Unit
 ) {
+    var simulatorUrl by remember { mutableStateOf<String?>(null) }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -68,7 +77,10 @@ fun ChargingScreen(
                 }
 
                 session.simulator?.takeIf { it.securityCode.isNotBlank() }?.let {
-                    SimulatorPanel(it, openUrl)
+                    SimulatorPanel(
+                        simulator = it,
+                        onOpenSimulator = { simulatorUrl = normalizeSimulatorUrl(it) }
+                    )
                 }
 
                 if (!session.requiresUnplugToStop) {
@@ -92,12 +104,19 @@ fun ChargingScreen(
             }
         }
     }
+
+    simulatorUrl?.let { url ->
+        SimulatorWebDialog(
+            url = url,
+            onDismiss = { simulatorUrl = null }
+        )
+    }
 }
 
 @Composable
 private fun SimulatorPanel(
     simulator: SimulatorAccess,
-    openUrl: (String) -> Unit
+    onOpenSimulator: () -> Unit
 ) {
     Surface(
         shape = RoundedCornerShape(8.dp),
@@ -116,11 +135,107 @@ private fun SimulatorPanel(
                 color = MaterialTheme.colorScheme.primary,
                 fontWeight = FontWeight.Bold
             )
-            Button(onClick = { openUrl(simulator.url) }, modifier = Modifier.fillMaxWidth()) {
+            Button(onClick = onOpenSimulator, modifier = Modifier.fillMaxWidth()) {
                 Icon(Icons.Default.OpenInNew, contentDescription = null)
                 Spacer(Modifier.width(8.dp))
                 Text("Open simulator")
             }
         }
     }
+}
+
+@Composable
+@OptIn(ExperimentalMaterial3Api::class)
+private fun SimulatorWebDialog(
+    url: String,
+    onDismiss: () -> Unit
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier.fillMaxSize(),
+            shape = RoundedCornerShape(0.dp),
+            color = MaterialTheme.colorScheme.surface
+        ) {
+            Column(Modifier.fillMaxSize()) {
+                TopAppBar(
+                    title = { Text("Simulator") },
+                    actions = {
+                        IconButton(onClick = onDismiss) {
+                            Icon(Icons.Default.Close, contentDescription = "Close simulator")
+                        }
+                    }
+                )
+                SimulatorWebView(
+                    url = url,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                )
+            }
+        }
+    }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun SimulatorWebView(
+    url: String,
+    modifier: Modifier = Modifier
+) {
+    AndroidView(
+        modifier = modifier,
+        factory = { context ->
+            WebView(context).apply {
+                webViewClient = WebViewClient()
+                settings.javaScriptEnabled = true
+                settings.domStorageEnabled = true
+                settings.loadWithOverviewMode = true
+                settings.useWideViewPort = true
+                loadUrl(url)
+            }
+        },
+        update = { webView ->
+            if (webView.url != url) {
+                webView.loadUrl(url)
+            }
+        }
+    )
+}
+
+private fun normalizeSimulatorUrl(simulator: SimulatorAccess): String {
+    val uri = runCatching { Uri.parse(simulator.url) }.getOrNull() ?: return simulator.url
+    var builder = uri.buildUpon()
+
+    if (uri.host == "api.electrahub.net" && uri.path?.startsWith("/ocpp-simulator-ui") == true) {
+        builder = builder.authority("ocpp-simulator.electrahub.net")
+    } else if (uri.host == "api.dev.electrahub.net" && uri.path?.startsWith("/ocpp-simulator-ui") == true) {
+        builder = builder.authority("ocpp-simulator-dev.electrahub.net")
+    }
+
+    if (uri.path?.startsWith("/ocpp-simulator-ui") == true) {
+        val chargerId = simulator.chargerId ?: uri.getQueryParameter("chargerId")
+        val connectorId = simulator.connectorId ?: uri.getQueryParameter("connectorId")
+        if (!chargerId.isNullOrBlank() && !connectorId.isNullOrBlank()) {
+            val sessionId = simulator.sessionId ?: uri.getQueryParameter("sessionId")
+            val fragment = buildString {
+                append("charger/")
+                append(Uri.encode(chargerId))
+                append("/connector/")
+                append(Uri.encode(connectorId))
+                if (!sessionId.isNullOrBlank()) {
+                    append("?sessionId=")
+                    append(Uri.encode(sessionId))
+                }
+            }
+            builder = builder
+                .path("/")
+                .clearQuery()
+                .encodedFragment(fragment)
+        }
+    }
+
+    return builder.build().toString()
 }
