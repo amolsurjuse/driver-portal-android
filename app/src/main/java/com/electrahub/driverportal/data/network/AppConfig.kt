@@ -12,7 +12,6 @@ data class AppConfig(
     val chargerBaseUrl = "https://$host/charger"
     val sessionBaseUrl = "https://$host/session"
     val subscriptionBaseUrl = "https://$host/subscription"
-    val notificationBaseUrl = "https://$host/notification"
+    val notificationBaseUrl = "https://$host/notifications"
     val aiBaseUrl = "https://$host/ai"
 }
-

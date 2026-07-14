@@ -1,14 +1,22 @@
 package com.electrahub.driverportal
 
-import androidx.lifecycle.ViewModel
+import android.app.Application
+import android.provider.Settings
+import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.electrahub.driverportal.data.model.*
 import com.electrahub.driverportal.data.repository.AppContainer
+import com.electrahub.driverportal.push.PushTokenEvents
+import com.electrahub.driverportal.push.PushTokenStore
+import com.google.firebase.messaging.FirebaseMessaging
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 data class DriverPortalUiState(
     val bootstrapped: Boolean = true,
@@ -29,19 +37,31 @@ data class DriverPortalUiState(
     val chatThreadId: String? = null
 )
 
-class AppViewModel(
-    private val container: AppContainer = AppContainer()
-) : ViewModel() {
+class AppViewModel(application: Application) : AndroidViewModel(application) {
+    private val container = AppContainer()
     private val _state = MutableStateFlow(DriverPortalUiState())
     val state: StateFlow<DriverPortalUiState> = _state
     private var streamJob: Job? = null
     private var chatStreamJob: Job? = null
+
+    init {
+        viewModelScope.launch {
+            PushTokenEvents.tokens.collect { token ->
+                if (_state.value.authenticated) {
+                    runCatching { registerPushDevice(token) }
+                }
+            }
+        }
+    }
 
     fun login(email: String, password: String) {
         launchLoading {
             val response = container.auth.login(email, password)
             container.setToken(response.bearerToken)
             _state.update { it.copy(authenticated = response.bearerToken != null, email = response.email ?: email) }
+            if (response.bearerToken != null) {
+                runCatching { registerPushDevice() }
+            }
             refreshAll()
             connectActiveStream()
         }
@@ -64,10 +84,15 @@ class AppViewModel(
     }
 
     fun logout() {
-        streamJob?.cancel()
-        chatStreamJob?.cancel()
-        container.setToken(null)
-        _state.value = DriverPortalUiState()
+        viewModelScope.launch {
+            if (_state.value.authenticated) {
+                runCatching { container.notifications.unregisterPushDevice(deviceId()) }
+            }
+            streamJob?.cancel()
+            chatStreamJob?.cancel()
+            container.setToken(null)
+            _state.value = DriverPortalUiState()
+        }
     }
 
     fun refreshAll() {
@@ -246,6 +271,31 @@ class AppViewModel(
 
     private fun setError(error: Throwable) {
         _state.update { it.copy(error = error.message ?: "Something went wrong") }
+    }
+
+    private suspend fun registerPushDevice(tokenOverride: String? = null) {
+        val context = getApplication<Application>()
+        val token = tokenOverride
+            ?: PushTokenStore.read(context)
+            ?: currentFirebaseToken()
+        PushTokenStore.save(context, token)
+        container.notifications.registerPushDevice(deviceId(), token)
+    }
+
+    private fun deviceId(): String =
+        Settings.Secure.getString(
+            getApplication<Application>().contentResolver,
+            Settings.Secure.ANDROID_ID
+        ).takeUnless { it.isNullOrBlank() } ?: "android-${BuildConfig.APPLICATION_ID}"
+
+    private suspend fun currentFirebaseToken(): String = suspendCancellableCoroutine { continuation ->
+        FirebaseMessaging.getInstance().token.addOnCompleteListener { task ->
+            if (task.isSuccessful && !task.result.isNullOrBlank()) {
+                continuation.resume(task.result)
+            } else {
+                continuation.resumeWithException(task.exception ?: IllegalStateException("FCM token unavailable"))
+            }
+        }
     }
 
     private fun keepSampleStations(error: Throwable) {

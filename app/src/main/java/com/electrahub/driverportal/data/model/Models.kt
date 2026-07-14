@@ -220,6 +220,27 @@ data class DriverNotification(
 )
 
 @Serializable
+data class PushDeviceRegistrationRequest(
+    val deviceId: String,
+    val platform: String = "android",
+    val fcmToken: String,
+    val provider: String = "firebase"
+)
+
+@Serializable
+data class PushDeviceRegistrationResponse(
+    val id: String,
+    val tenantId: String,
+    val userId: String,
+    val deviceId: String,
+    val platform: String,
+    val provider: String,
+    val maskedToken: String,
+    val status: String,
+    val lastSeenAt: String
+)
+
+@Serializable
 data class AuthRequest(val email: String, val password: String)
 
 @Serializable

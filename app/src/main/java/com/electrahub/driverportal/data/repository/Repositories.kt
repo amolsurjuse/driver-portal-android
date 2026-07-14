@@ -169,6 +169,19 @@ class NotificationRepository(
 ) {
     suspend fun notifications(): List<DriverNotification> =
         api.getList(config.notificationBaseUrl, "api/v1/notifications", DriverNotification.serializer())
+
+    suspend fun registerPushDevice(deviceId: String, token: String): PushDeviceRegistrationResponse =
+        api.post(
+            config.notificationBaseUrl,
+            "api/v1/push/devices",
+            PushDeviceRegistrationRequest(deviceId = deviceId, fcmToken = token),
+            PushDeviceRegistrationRequest.serializer(),
+            PushDeviceRegistrationResponse.serializer()
+        )
+
+    suspend fun unregisterPushDevice(deviceId: String) {
+        api.deleteNoContent(config.notificationBaseUrl, "api/v1/push/devices/$deviceId")
+    }
 }
 
 class AiChatRepository(

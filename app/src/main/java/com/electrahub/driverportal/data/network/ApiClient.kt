@@ -82,6 +82,10 @@ class ApiClient(
         return request(baseUrl, path, "DELETE", null, serializer)
     }
 
+    suspend fun deleteNoContent(baseUrl: String, path: String) {
+        requestNoContent(baseUrl, path, "DELETE", null)
+    }
+
     private fun execute(baseUrl: String, path: String, method: String, bodyJson: String?): String {
         val url = "${baseUrl.trimEnd('/')}/${path.trimStart('/')}"
         val mediaType = "application/json; charset=utf-8".toMediaType()
