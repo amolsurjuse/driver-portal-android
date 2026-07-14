@@ -2,6 +2,7 @@ package com.electrahub.driverportal
 
 import android.app.Application
 import android.provider.Settings
+import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.electrahub.driverportal.data.model.*
@@ -10,6 +11,7 @@ import com.electrahub.driverportal.push.PushTokenEvents
 import com.electrahub.driverportal.push.PushTokenStore
 import com.google.firebase.messaging.FirebaseMessaging
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -48,7 +50,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             PushTokenEvents.tokens.collect { token ->
                 if (_state.value.authenticated) {
-                    runCatching { registerPushDevice(token) }
+                    registerPushDeviceWithRetry(token)
                 }
             }
         }
@@ -60,7 +62,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             container.setToken(response.bearerToken)
             _state.update { it.copy(authenticated = response.bearerToken != null, email = response.email ?: email) }
             if (response.bearerToken != null) {
-                runCatching { registerPushDevice() }
+                ensurePushRegistration()
             }
             refreshAll()
             connectActiveStream()
@@ -92,6 +94,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             chatStreamJob?.cancel()
             container.setToken(null)
             _state.value = DriverPortalUiState()
+        }
+    }
+
+    fun ensurePushRegistration() {
+        if (!_state.value.authenticated) return
+        viewModelScope.launch {
+            registerPushDeviceWithRetry()
         }
     }
 
@@ -282,6 +291,22 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         container.notifications.registerPushDevice(deviceId(), token)
     }
 
+    private suspend fun registerPushDeviceWithRetry(tokenOverride: String? = null) {
+        val delaysMs = listOf(0L, 5_000L, 30_000L)
+        var lastFailure: Throwable? = null
+        for (delayMs in delaysMs) {
+            if (!_state.value.authenticated) return
+            if (delayMs > 0) delay(delayMs)
+            val result = runCatching { registerPushDevice(tokenOverride) }
+            if (result.isSuccess) {
+                Log.i(TAG, "Push device registration completed")
+                return
+            }
+            lastFailure = result.exceptionOrNull()
+        }
+        Log.w(TAG, "Push device registration failed after retries", lastFailure)
+    }
+
     private fun deviceId(): String =
         Settings.Secure.getString(
             getApplication<Application>().contentResolver,
@@ -305,6 +330,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 stations = if (it.stations.isEmpty()) sampleStations() else it.stations
             )
         }
+    }
+
+    private companion object {
+        const val TAG = "PushNotifications"
     }
 
     private fun applyChargerPreferences(preferences: ChargerPreferencesResponse) {
