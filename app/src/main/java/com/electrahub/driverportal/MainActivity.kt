@@ -1,6 +1,7 @@
 package com.electrahub.driverportal
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.os.Bundle
 import android.os.Build
 import android.content.pm.PackageManager
@@ -19,13 +20,26 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.electrahub.driverportal.ui.screens.*
 import com.electrahub.driverportal.ui.theme.ElectraHubTheme
+import com.google.android.gms.location.LocationServices
+import com.google.android.gms.location.Priority
+import com.google.android.gms.tasks.CancellationTokenSource
 
 class MainActivity : ComponentActivity() {
     private val viewModel: AppViewModel by viewModels()
+    private val fusedLocationClient by lazy { LocationServices.getFusedLocationProviderClient(this) }
     private val notificationPermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) viewModel.ensurePushRegistration()
+    }
+    private val locationPermission = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { permissions ->
+        if (permissions[Manifest.permission.ACCESS_FINE_LOCATION] == true
+            || permissions[Manifest.permission.ACCESS_COARSE_LOCATION] == true
+        ) {
+            refreshDriverLocation()
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -40,7 +54,8 @@ class MainActivity : ComponentActivity() {
                 val state by viewModel.state.collectAsStateWithLifecycle()
                 DriverPortalApp(
                     state = state,
-                    viewModel = viewModel
+                    viewModel = viewModel,
+                    onRequestLocation = ::requestDriverLocation
                 )
             }
         }
@@ -49,6 +64,42 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         viewModel.ensurePushRegistration()
+        if (hasLocationPermission()) refreshDriverLocation()
+    }
+
+    private fun requestDriverLocation() {
+        if (hasLocationPermission()) {
+            refreshDriverLocation()
+        } else {
+            locationPermission.launch(
+                arrayOf(
+                    Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION
+                )
+            )
+        }
+    }
+
+    private fun hasLocationPermission(): Boolean =
+        checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+            || checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
+    @SuppressLint("MissingPermission")
+    private fun refreshDriverLocation() {
+        val cancellation = CancellationTokenSource()
+        fusedLocationClient
+            .getCurrentLocation(Priority.PRIORITY_BALANCED_POWER_ACCURACY, cancellation.token)
+            .addOnSuccessListener { location ->
+                if (location != null) {
+                    viewModel.updateUserLocation(location.latitude, location.longitude)
+                } else {
+                    fusedLocationClient.lastLocation.addOnSuccessListener { lastLocation ->
+                        lastLocation?.let {
+                            viewModel.updateUserLocation(it.latitude, it.longitude)
+                        }
+                    }
+                }
+            }
     }
 }
 
@@ -64,7 +115,8 @@ private enum class Tab(val label: String, val icon: ImageVector) {
 @OptIn(ExperimentalMaterial3Api::class)
 private fun DriverPortalApp(
     state: DriverPortalUiState,
-    viewModel: AppViewModel
+    viewModel: AppViewModel,
+    onRequestLocation: () -> Unit
 ) {
     if (!state.authenticated) {
         AuthScreen(
@@ -78,6 +130,10 @@ private fun DriverPortalApp(
 
     var selectedTab by remember { mutableStateOf(Tab.Map) }
     var moreScreen by remember { mutableStateOf("more") }
+
+    LaunchedEffect(state.authenticated) {
+        if (state.authenticated) onRequestLocation()
+    }
 
     Scaffold(
         topBar = {
@@ -112,6 +168,8 @@ private fun DriverPortalApp(
                     stations = state.stations,
                     recentStations = state.recentStations,
                     favoriteStations = state.favoriteStations,
+                    userLatitude = state.userLatitude,
+                    userLongitude = state.userLongitude,
                     loading = state.loading,
                     onRefresh = viewModel::refreshStations,
                     onToggleFavorite = viewModel::toggleFavoriteStation,

@@ -36,7 +36,9 @@ data class DriverPortalUiState(
     val subscriptions: List<SubscriptionPlan> = emptyList(),
     val notifications: List<DriverNotification> = emptyList(),
     val chatMessages: List<ChatMessage> = emptyList(),
-    val chatThreadId: String? = null
+    val chatThreadId: String? = null,
+    val userLatitude: Double? = null,
+    val userLongitude: Double? = null
 )
 
 class AppViewModel(application: Application) : AndroidViewModel(application) {
@@ -87,14 +89,23 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun logout() {
         viewModelScope.launch {
+            val currentLocation = _state.value.userLatitude to _state.value.userLongitude
             if (_state.value.authenticated) {
                 runCatching { container.notifications.unregisterPushDevice(deviceId()) }
             }
             streamJob?.cancel()
             chatStreamJob?.cancel()
             container.setToken(null)
-            _state.value = DriverPortalUiState()
+            _state.value = DriverPortalUiState(
+                userLatitude = currentLocation.first,
+                userLongitude = currentLocation.second
+            )
         }
+    }
+
+    fun updateUserLocation(latitude: Double, longitude: Double) {
+        _state.update { it.copy(userLatitude = latitude, userLongitude = longitude) }
+        if (_state.value.authenticated) refreshStations()
     }
 
     fun ensurePushRegistration() {
@@ -118,7 +129,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refreshStations() = viewModelScope.launch {
-        runCatching { container.stations.all() }
+        val current = _state.value
+        val stationRequest = if (current.userLatitude != null && current.userLongitude != null) {
+            suspend { container.stations.nearby(current.userLatitude, current.userLongitude, radiusKm = 80.0) }
+        } else {
+            suspend { container.stations.all() }
+        }
+        runCatching { stationRequest() }
             .onSuccess { stations -> _state.update { it.copy(stations = stations) } }
             .onFailure { keepSampleStations(it) }
     }
@@ -353,6 +370,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             city = "San Francisco",
             state = "CA",
             postalCode = "94123",
+            countryCode = "US",
             latitude = 37.8079,
             longitude = -122.4313,
             connectors = listOf(ConnectorSummary("CON-SFO-001", ConnectorType.CCS2, 150, ConnectorStatus.AVAILABLE, 0.49)),

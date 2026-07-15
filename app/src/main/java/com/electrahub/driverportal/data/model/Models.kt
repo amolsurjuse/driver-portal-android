@@ -11,6 +11,7 @@ data class StationLocation(
     val city: String = "",
     val state: String = "",
     val postalCode: String = "",
+    val countryCode: String? = null,
     val latitude: Double = 0.0,
     val longitude: Double = 0.0,
     val connectors: List<ConnectorSummary> = emptyList(),

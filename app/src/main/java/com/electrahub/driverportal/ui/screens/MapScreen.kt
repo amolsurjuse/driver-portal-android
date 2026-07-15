@@ -25,6 +25,8 @@ fun MapScreen(
     stations: List<StationLocation>,
     recentStations: List<StationLocation>,
     favoriteStations: List<StationLocation>,
+    userLatitude: Double?,
+    userLongitude: Double?,
     loading: Boolean,
     onRefresh: () -> Unit,
     onToggleFavorite: (StationLocation) -> Unit,
@@ -76,6 +78,8 @@ fun MapScreen(
             StationCard(
                 station = station,
                 isFavorite = favoriteStations.any { it.id == station.id },
+                userLatitude = userLatitude,
+                userLongitude = userLongitude,
                 onToggleFavorite = { onToggleFavorite(station) },
                 onStartCharging = onStartCharging
             )
@@ -93,10 +97,15 @@ private enum class ChargerListMode(val title: String) {
 private fun StationCard(
     station: StationLocation,
     isFavorite: Boolean,
+    userLatitude: Double?,
+    userLongitude: Double?,
     onToggleFavorite: () -> Unit,
     onStartCharging: (StationLocation, ConnectorSummary) -> Unit
 ) {
     var selectedConnector by remember(station.id) { mutableStateOf(station.connectors.firstOrNull()) }
+    val distanceText = remember(station, userLatitude, userLongitude) {
+        formatStationDistance(station, userLatitude, userLongitude)
+    }
     Surface(shape = RoundedCornerShape(8.dp), tonalElevation = 1.dp) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
@@ -117,7 +126,10 @@ private fun StationCard(
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Icons.Default.Navigation, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                Text("${station.latitude}, ${station.longitude}", style = MaterialTheme.typography.bodySmall)
+                Text(
+                    distanceText ?: "Distance unavailable",
+                    style = MaterialTheme.typography.bodySmall
+                )
             }
             station.connectors.forEach { connector ->
                 FilterChip(
