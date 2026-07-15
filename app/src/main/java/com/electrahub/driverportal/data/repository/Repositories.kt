@@ -168,7 +168,11 @@ class NotificationRepository(
     private val config: AppConfig
 ) {
     suspend fun notifications(): List<DriverNotification> =
-        api.getList(config.notificationBaseUrl, "api/v1/notifications", DriverNotification.serializer())
+        api.get(
+            config.notificationBaseUrl,
+            "api/v1/me/inbox?state=all&page=0&size=10",
+            NotificationInboxPage.serializer()
+        ).items
 
     suspend fun registerPushDevice(deviceId: String, token: String): PushDeviceRegistrationResponse =
         api.post(

@@ -217,11 +217,32 @@ data class SubscriptionPlan(
 @Serializable
 data class DriverNotification(
     val id: String,
-    val title: String,
-    val body: String,
-    val timestamp: String = "",
-    val type: String = "SYSTEM",
-    val read: Boolean = false
+    val tenantId: String = "",
+    val eventId: String = "",
+    val recipientRef: String = "",
+    val channel: String = "IN_APP",
+    val templateId: String = "",
+    val subject: String? = null,
+    val body: String? = null,
+    val payloadJson: String? = null,
+    val status: String = "DELIVERED",
+    val createdAt: String = "",
+    val dispatchedAt: String? = null,
+    val readAt: String? = null
+) {
+    val displayTitle: String get() = subject?.takeIf { it.isNotBlank() } ?: "ElectraHub update"
+    val displayBody: String get() = body.orEmpty()
+    val isRead: Boolean get() = readAt != null
+}
+
+@Serializable
+data class NotificationInboxPage(
+    val items: List<DriverNotification> = emptyList(),
+    val page: Int = 0,
+    val size: Int = 10,
+    val total: Long = 0,
+    val totalPages: Int = 0,
+    val unreadCount: Long = 0
 )
 
 @Serializable

@@ -82,7 +82,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 history = sampleReceipts(),
                 paymentMethods = listOf(PaymentMethod("card-demo", "Visa", "4242", 12, 2028, true)),
                 subscriptions = listOf(SubscriptionPlan("NEW_USER_20_OFF_500KWH_1Y", "New Driver 20% Charging Discount", "20% off eligible charging", 0.0, 500.0, "KWH", true)),
-                notifications = listOf(DriverNotification("n1", "Charging update", "Your active session is running normally.", "Now"))
+                notifications = listOf(DriverNotification(
+                    id = "n1",
+                    subject = "Charging update",
+                    body = "Your active session is running normally.",
+                    createdAt = "Now"
+                ))
             )
         }
     }

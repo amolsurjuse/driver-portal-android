@@ -111,8 +111,8 @@ private fun NotificationsScreen(state: DriverPortalUiState, onBack: () -> Unit) 
         items(state.notifications) {
             Surface(shape = RoundedCornerShape(8.dp), tonalElevation = 1.dp) {
                 Column(Modifier.padding(16.dp)) {
-                    Text(it.title, fontWeight = FontWeight.Bold)
-                    Text(it.body, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(it.displayTitle, fontWeight = FontWeight.Bold)
+                    Text(it.displayBody, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
