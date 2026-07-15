@@ -54,7 +54,7 @@ fun ChargingScreen(
                         Text(session.stationName, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                         Text("Connector ${session.connectorId}", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
-                    StatusPill(session.status.name)
+                    StatusPill(session.status.displayName)
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {

@@ -114,9 +114,13 @@ data class SimulatorAccess(
 enum class LiveSessionStatus {
     @SerialName("PREPARING") PREPARING,
     @SerialName("CHARGING") CHARGING,
+    @SerialName("IDLE") IDLE,
     @SerialName("SUSPENDED") SUSPENDED,
     @SerialName("FINISHING") FINISHING,
-    @SerialName("COMPLETED") COMPLETED
+    @SerialName("COMPLETED") COMPLETED;
+
+    val displayName: String
+        get() = if (this == IDLE || this == SUSPENDED) "IDLE" else name
 }
 
 @Serializable
