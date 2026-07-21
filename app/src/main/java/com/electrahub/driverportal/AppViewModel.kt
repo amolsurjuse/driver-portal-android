@@ -26,6 +26,7 @@ data class DriverPortalUiState(
     val email: String = "",
     val loading: Boolean = false,
     val error: String? = null,
+    val stationError: String? = null,
     val stations: List<StationLocation> = emptyList(),
     val recentStations: List<StationLocation> = emptyList(),
     val favoriteStations: List<StationLocation> = emptyList(),
@@ -56,18 +57,28 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+        refreshStations()
     }
 
     fun login(email: String, password: String) {
         launchLoading {
             val response = container.auth.login(email, password)
-            container.setToken(response.bearerToken)
-            _state.update { it.copy(authenticated = response.bearerToken != null, email = response.email ?: email) }
-            if (response.bearerToken != null) {
-                ensurePushRegistration()
-            }
-            refreshAll()
-            connectActiveStream()
+            completeAuthentication(response, response.email ?: email)
+        }
+    }
+
+    fun register(email: String, password: String, firstName: String, lastName: String, phoneNumber: String) {
+        launchLoading {
+            val response = container.auth.register(
+                RegisterRequest(
+                    email = email,
+                    password = password,
+                    firstName = firstName,
+                    lastName = lastName,
+                    phoneNumber = phoneNumber
+                )
+            )
+            completeAuthentication(response, email)
         }
     }
 
@@ -105,12 +116,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 userLatitude = currentLocation.first,
                 userLongitude = currentLocation.second
             )
+            refreshStations()
         }
     }
 
     fun updateUserLocation(latitude: Double, longitude: Double) {
         _state.update { it.copy(userLatitude = latitude, userLongitude = longitude) }
-        if (_state.value.authenticated) refreshStations()
+        refreshStations()
     }
 
     fun ensurePushRegistration() {
@@ -121,8 +133,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refreshAll() {
+        refreshStations()
+        if (!_state.value.authenticated) return
         viewModelScope.launch {
-            refreshStations()
             refreshChargerPreferences()
             refreshActiveSession()
             refreshDashboard()
@@ -141,23 +154,34 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             suspend { container.stations.all() }
         }
         runCatching { stationRequest() }
-            .onSuccess { stations -> _state.update { it.copy(stations = stations) } }
+            .onSuccess { stations -> _state.update { it.copy(stations = stations, stationError = null) } }
             .onFailure { keepSampleStations(it) }
     }
 
     fun refreshChargerPreferences() = viewModelScope.launch {
+        if (!_state.value.authenticated) return@launch
         runCatching { container.chargerPreferences.preferences() }
             .onSuccess { preferences -> applyChargerPreferences(preferences) }
             .onFailure { /* Keep local cache when preference sync is unavailable. */ }
     }
 
     fun refreshActiveSession() = viewModelScope.launch {
+        if (!_state.value.authenticated) return@launch
         runCatching { container.charging.activeSessions().firstOrNull() }
             .onSuccess { session -> _state.update { it.copy(activeSession = session) } }
             .onFailure { setError(it) }
     }
 
     fun startCharging(station: StationLocation, connector: ConnectorSummary) {
+        if (!_state.value.authenticated) return
+        val cardId = _state.value.paymentMethods
+            .firstOrNull { it.default }
+            ?.id
+            ?: _state.value.paymentMethods.firstOrNull()?.id
+        if (cardId.isNullOrBlank()) {
+            _state.update { it.copy(error = "Add an active payment card before starting a card-funded session.") }
+            return
+        }
         recordRecentStation(station)
         launchLoading {
             container.charging.startSession(
@@ -166,7 +190,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 connectorId = connector.id,
                 connectorNumber = connector.id.takeLastWhile { it.isDigit() }.toIntOrNull(),
                 connectorType = connector.type.name,
-                paymentMethod = "CARD"
+                paymentMethod = "CARD",
+                cardId = cardId
             )
             refreshActiveSession()
             connectActiveStream()
@@ -174,6 +199,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun recordRecentStation(station: StationLocation) {
+        if (!_state.value.authenticated) return
         _state.update { current ->
             val updated = (listOf(station) + current.recentStations.filterNot { it.id == station.id }).take(10)
             current.copy(recentStations = updated)
@@ -185,6 +211,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun toggleFavoriteStation(station: StationLocation) {
+        if (!_state.value.authenticated) return
         val shouldAdd = _state.value.favoriteStations.none { it.id == station.id }
         _state.update { current ->
             val exists = current.favoriteStations.any { it.id == station.id }
@@ -206,6 +233,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun stopCharging() {
+        if (!_state.value.authenticated) return
         val id = _state.value.activeSession?.id ?: return
         launchLoading {
             container.charging.stopSession(id)
@@ -214,6 +242,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun connectActiveStream() {
+        if (!_state.value.authenticated) return
         streamJob?.cancel()
         streamJob = viewModelScope.launch {
             container.charging.activeStream().collect { event ->
@@ -264,6 +293,15 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+    }
+
+    private fun completeAuthentication(response: AuthResponse, email: String) {
+        val token = response.bearerToken ?: error("Authentication completed without an access token")
+        container.setToken(token)
+        _state.update { it.copy(authenticated = true, email = email, error = null) }
+        ensurePushRegistration()
+        refreshAll()
+        connectActiveStream()
     }
 
     private suspend fun refreshDashboard() {
@@ -348,8 +386,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private fun keepSampleStations(error: Throwable) {
         _state.update {
             it.copy(
-                error = error.message,
-                stations = if (it.stations.isEmpty()) sampleStations() else it.stations
+                stationError = error.message ?: "Unable to load chargers."
             )
         }
     }

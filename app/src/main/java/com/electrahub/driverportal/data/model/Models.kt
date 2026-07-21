@@ -37,7 +37,11 @@ data class ConnectorSummary(
     val type: ConnectorType = ConnectorType.CCS2,
     val power: Int = 0,
     val status: ConnectorStatus = ConnectorStatus.AVAILABLE,
-    val tariffPerKwh: Double = 0.0
+    val tariffPerKwh: Double = 0.0,
+    val currency: String = "USD",
+    val timePricePerMinute: Double? = null,
+    val sessionFee: Double? = null,
+    val idleFeePerMinute: Double? = null
 )
 
 @Serializable

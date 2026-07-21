@@ -17,18 +17,18 @@ class AuthRepository(
     suspend fun login(email: String, password: String): AuthResponse =
         api.post(
             config.authBaseUrl,
-            "api/v1/auth/login",
+            "api/auth/login",
             AuthRequest(email, password),
             AuthRequest.serializer(),
             AuthResponse.serializer()
         )
 
-    suspend fun register(email: String, password: String): AuthResponse =
+    suspend fun register(request: RegisterRequest): AuthResponse =
         api.post(
             config.authBaseUrl,
-            "api/v1/auth/register",
-            AuthRequest(email, password),
-            AuthRequest.serializer(),
+            "api/auth/register",
+            request,
+            RegisterRequest.serializer(),
             AuthResponse.serializer()
         )
 }
@@ -37,15 +37,140 @@ class StationRepository(
     private val api: ApiClient,
     private val config: AppConfig
 ) {
-    suspend fun nearby(latitude: Double, longitude: Double, radiusKm: Double = 25.0): List<StationLocation> =
-        api.getList(
-            config.stationBaseUrl,
-            "api/v1/stations/nearby?lat=$latitude&lng=$longitude&radius=$radiusKm",
-            StationLocation.serializer()
-        )
+    suspend fun nearby(latitude: Double, longitude: Double, radiusKm: Double = 80.0): List<StationLocation> =
+        discover(latitude, longitude, radiusKm)
 
     suspend fun all(page: Int = 0, size: Int = 50): List<StationLocation> =
-        api.getList(config.stationBaseUrl, "api/v1/stations?page=$page&size=$size", StationLocation.serializer())
+        discover(limit = size, offset = page * size)
+
+    private suspend fun discover(
+        latitude: Double? = null,
+        longitude: Double? = null,
+        radiusKm: Double? = null,
+        limit: Int = 50,
+        offset: Int = 0
+    ): List<StationLocation> {
+        val arguments = buildList {
+            add("limit: $limit")
+            add("offset: $offset")
+            latitude?.let { add("latitude: $it") }
+            longitude?.let { add("longitude: $it") }
+            radiusKm?.let { add("radiusKm: $it") }
+        }.joinToString(", ")
+        val query = """
+            query {
+              ocpiChargers($arguments) {
+                countryCode chargerId chargerName status
+                location {
+                  ocpiLocationId name
+                  coordinates { latitude longitude }
+                }
+                pricing {
+                  tariffs { tariffId currency energyPrice timePrice flatFee }
+                  idleFee { enabled pricePerMinute currency }
+                }
+                evses {
+                  status
+                  connectors {
+                    id status available standard powerType tariffIds
+                    tariffs { tariffId currency energyPrice timePrice flatFee }
+                  }
+                }
+              }
+            }
+        """.trimIndent()
+        val response = api.post(
+            config.chargerBaseUrl,
+            "graphql",
+            GraphQlRequest(query),
+            GraphQlRequest.serializer(),
+            OcpiChargersGraphQlResponse.serializer()
+        )
+        if (response.errors.isNotEmpty()) {
+            error(response.errors.joinToString("; ") { it.message })
+        }
+        return groupByLocation(response.data?.ocpiChargers.orEmpty())
+    }
+
+    private fun groupByLocation(chargers: List<OcpiCharger>): List<StationLocation> =
+        chargers
+            .filter { it.location?.coordinates?.latitude != null && it.location.coordinates.longitude != null }
+            .groupBy { it.location?.ocpiLocationId?.takeIf(String::isNotBlank) ?: it.chargerId }
+            .map { (locationId, group) ->
+                val first = group.first()
+                val location = requireNotNull(first.location)
+                val connectors = group.flatMap { charger -> charger.toConnectorSummaries() }
+                StationLocation(
+                    id = locationId,
+                    name = location.name?.takeIf(String::isNotBlank) ?: first.chargerName ?: first.chargerId,
+                    address = location.name.orEmpty(),
+                    countryCode = first.countryCode,
+                    latitude = requireNotNull(location.coordinates.latitude),
+                    longitude = requireNotNull(location.coordinates.longitude),
+                    connectors = connectors,
+                    status = stationStatus(connectors, group.map { it.status }),
+                    chargerIds = group.map { it.chargerId }
+                )
+            }
+
+    private fun OcpiCharger.toConnectorSummaries(): List<ConnectorSummary> {
+        val pricingById = pricing?.tariffs.orEmpty().associateBy { it.tariffId }
+        return evses.flatMap { evse ->
+            evse.connectors.map { connector ->
+                val tariff = connector.tariffs.firstOrNull()
+                    ?: connector.tariffIds.firstNotNullOfOrNull(pricingById::get)
+                ConnectorSummary(
+                    id = connector.id,
+                    type = connectorType(connector.standard),
+                    power = estimatedPower(connector.standard, connector.powerType),
+                    status = connectorStatus(connector.status.ifBlank { evse.status }, connector.available),
+                    tariffPerKwh = tariff?.energyPrice ?: 0.0,
+                    currency = tariff?.currency ?: pricing?.idleFee?.currency ?: "USD",
+                    timePricePerMinute = tariff?.timePrice,
+                    sessionFee = tariff?.flatFee,
+                    idleFeePerMinute = pricing?.idleFee?.takeIf { it.enabled }?.pricePerMinute
+                )
+            }
+        }
+    }
+
+    private fun connectorType(standard: String): ConnectorType = when (standard.uppercase()) {
+        "CHADEMO" -> ConnectorType.CHADEMO
+        "IEC_62196_T2", "TYPE_2" -> ConnectorType.TYPE2
+        "IEC_62196_T1", "TYPE_1" -> ConnectorType.TYPE1
+        else -> ConnectorType.CCS2
+    }
+
+    private fun connectorStatus(status: String, available: Boolean?): ConnectorStatus {
+        if (available == true) return ConnectorStatus.AVAILABLE
+        return when (status.uppercase()) {
+            "AVAILABLE" -> ConnectorStatus.AVAILABLE
+            "CHARGING", "OCCUPIED", "PREPARING", "SUSPENDEDEV", "SUSPENDEDEVSE", "FINISHING", "UNAVAILABLE" -> ConnectorStatus.CHARGING
+            "FAULTED", "INOPERATIVE" -> ConnectorStatus.FAULTED
+            "RESERVED", "BLOCKED" -> ConnectorStatus.RESERVED
+            else -> ConnectorStatus.OFFLINE
+        }
+    }
+
+    private fun stationStatus(connectors: List<ConnectorSummary>, sourceStatuses: List<String>): StationStatus = when {
+        connectors.any { it.status == ConnectorStatus.AVAILABLE } -> StationStatus.AVAILABLE
+        connectors.any { it.status == ConnectorStatus.CHARGING || it.status == ConnectorStatus.RESERVED } -> StationStatus.OCCUPIED
+        connectors.any { it.status == ConnectorStatus.FAULTED } -> StationStatus.FAULTED
+        sourceStatuses.any { it.equals("AVAILABLE", ignoreCase = true) } -> StationStatus.AVAILABLE
+        else -> StationStatus.OFFLINE
+    }
+
+    private fun estimatedPower(standard: String, powerType: String?): Int {
+        val normalized = standard.uppercase()
+        val power = powerType.orEmpty().uppercase()
+        return when {
+            normalized.contains("COMBO") || normalized in setOf("CCS", "CCS1", "CCS2") -> if (power.contains("AC")) 22 else 150
+            normalized == "CHADEMO" -> 50
+            normalized.contains("T2") || normalized == "TYPE_2" -> if (power.contains("DC")) 50 else 22
+            normalized.contains("T1") || normalized == "TYPE_1" -> 7
+            else -> 50
+        }
+    }
 }
 
 class ChargerPreferenceRepository(
@@ -97,7 +222,8 @@ class ChargingRepository(
         connectorId: String,
         connectorNumber: Int?,
         connectorType: String?,
-        paymentMethod: String
+        paymentMethod: String,
+        cardId: String?
     ): StartChargingResponse =
         api.post(
             config.sessionBaseUrl,
@@ -109,6 +235,7 @@ class ChargingRepository(
                 connectorNumber = connectorNumber,
                 connectorType = connectorType,
                 paymentMethod = paymentMethod,
+                cardId = cardId,
                 authMethod = "APP",
                 idempotencyKey = UUID.randomUUID().toString()
             ),

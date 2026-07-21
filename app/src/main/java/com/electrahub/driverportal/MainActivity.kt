@@ -44,18 +44,14 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
-            && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) {
-            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
-        }
         setContent {
             ElectraHubTheme {
                 val state by viewModel.state.collectAsStateWithLifecycle()
                 DriverPortalApp(
                     state = state,
                     viewModel = viewModel,
-                    onRequestLocation = ::requestDriverLocation
+                    onRequestLocation = ::requestDriverLocation,
+                    onRequestNotifications = ::requestNotificationPermission
                 )
             }
         }
@@ -77,6 +73,16 @@ class MainActivity : ComponentActivity() {
                     Manifest.permission.ACCESS_COARSE_LOCATION
                 )
             )
+        }
+    }
+
+    private fun requestNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+            && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            viewModel.ensurePushRegistration()
         }
     }
 
@@ -116,48 +122,58 @@ private enum class Tab(val label: String, val icon: ImageVector) {
 private fun DriverPortalApp(
     state: DriverPortalUiState,
     viewModel: AppViewModel,
-    onRequestLocation: () -> Unit
+    onRequestLocation: () -> Unit,
+    onRequestNotifications: () -> Unit
 ) {
-    if (!state.authenticated) {
-        AuthScreen(
-            loading = state.loading,
-            error = state.error,
-            onLogin = viewModel::login,
-            onDemo = viewModel::demoMode
-        )
-        return
-    }
-
     var selectedTab by remember { mutableStateOf(Tab.Map) }
     var moreScreen by remember { mutableStateOf("more") }
+    var showAuthSheet by remember { mutableStateOf(false) }
 
+    LaunchedEffect(Unit) {
+        onRequestLocation()
+    }
     LaunchedEffect(state.authenticated) {
-        if (state.authenticated) onRequestLocation()
+        if (state.authenticated) {
+            showAuthSheet = false
+            onRequestNotifications()
+        } else {
+            selectedTab = Tab.Map
+        }
     }
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("ElectraHub") },
+                title = { Text(if (state.authenticated) "ElectraHub" else "Chargers") },
                 actions = {
-                    IconButton(onClick = viewModel::refreshAll) {
-                        Icon(Icons.Default.Refresh, contentDescription = "Refresh")
+                    if (state.authenticated) {
+                        IconButton(onClick = viewModel::refreshAll) {
+                            Icon(Icons.Default.Refresh, contentDescription = "Refresh")
+                        }
+                    } else {
+                        TextButton(onClick = { showAuthSheet = true }) {
+                            Icon(Icons.Default.AccountCircle, contentDescription = null)
+                            Spacer(Modifier.width(6.dp))
+                            Text("Sign in")
+                        }
                     }
                 }
             )
         },
         bottomBar = {
-            NavigationBar {
-                Tab.entries.forEach { tab ->
-                    NavigationBarItem(
-                        selected = selectedTab == tab,
-                        onClick = {
-                            selectedTab = tab
-                            if (tab == Tab.More) moreScreen = "more"
-                        },
-                        icon = { Icon(tab.icon, contentDescription = tab.label) },
-                        label = { Text(tab.label) }
-                    )
+            if (state.authenticated) {
+                NavigationBar {
+                    Tab.entries.forEach { tab ->
+                        NavigationBarItem(
+                            selected = selectedTab == tab,
+                            onClick = {
+                                selectedTab = tab
+                                if (tab == Tab.More) moreScreen = "more"
+                            },
+                            icon = { Icon(tab.icon, contentDescription = tab.label) },
+                            label = { Text(tab.label) }
+                        )
+                    }
                 }
             }
         }
@@ -170,10 +186,13 @@ private fun DriverPortalApp(
                     favoriteStations = state.favoriteStations,
                     userLatitude = state.userLatitude,
                     userLongitude = state.userLongitude,
+                    authenticated = state.authenticated,
                     loading = state.loading,
+                    error = state.stationError,
                     onRefresh = viewModel::refreshStations,
                     onToggleFavorite = viewModel::toggleFavoriteStation,
-                    onStartCharging = viewModel::startCharging
+                    onStartCharging = viewModel::startCharging,
+                    onAuthenticate = { showAuthSheet = true }
                 )
                 Tab.Dashboard -> DashboardScreen(state)
                 Tab.Charging -> ChargingScreen(
@@ -190,6 +209,17 @@ private fun DriverPortalApp(
                     onSendChat = viewModel::sendChatMessage
                 )
             }
+        }
+    }
+
+    if (showAuthSheet && !state.authenticated) {
+        ModalBottomSheet(onDismissRequest = { showAuthSheet = false }) {
+            AuthScreen(
+                loading = state.loading,
+                error = state.error,
+                onLogin = viewModel::login,
+                onRegister = viewModel::register
+            )
         }
     }
 }
