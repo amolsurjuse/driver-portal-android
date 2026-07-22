@@ -17,6 +17,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.json.Json
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -48,6 +50,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     val state: StateFlow<DriverPortalUiState> = _state
     private var streamJob: Job? = null
     private var chatStreamJob: Job? = null
+    private val chatJson = Json { ignoreUnknownKeys = true }
 
     init {
         viewModelScope.launch {
@@ -265,15 +268,26 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         _state.update { it.copy(chatMessages = it.chatMessages + localMessage) }
         viewModelScope.launch {
             runCatching {
+                val activeSession = current.activeSession
                 val context = ChatContext(
-                    screen = "android-driver-portal",
-                    sessionId = current.activeSession?.id,
-                    chargerId = current.activeSession?.simulator?.chargerId,
-                    connectorId = current.activeSession?.connectorId
+                    screen = if (activeSession == null) "android-driver-portal" else "liveCharging",
+                    resourceType = if (activeSession == null) "driver" else "session",
+                    resourceId = activeSession?.id,
+                    sessionId = activeSession?.id,
+                    chargerId = activeSession?.simulator?.chargerId,
+                    connectorId = activeSession?.connectorId,
+                    locationId = activeSession?.stationName,
+                    audience = "driver"
                 )
                 val response = container.aiChat.sendMessage(trimmed, current.chatThreadId, context)
-                _state.update { it.copy(chatThreadId = response.threadId) }
-                connectChatStream(response.threadId, response.messageId)
+                val assistantMessageId = "ai-${response.messageId}"
+                _state.update {
+                    it.copy(
+                        chatThreadId = response.threadId,
+                        chatMessages = it.chatMessages + ChatMessage(assistantMessageId, "ASSISTANT", "")
+                    )
+                }
+                connectChatStream(response.threadId, response.messageId, assistantMessageId)
             }.onFailure { error ->
                 _state.update {
                     it.copy(chatMessages = it.chatMessages + ChatMessage("error-${System.currentTimeMillis()}", "ASSISTANT", error.message ?: "Unable to reach Sparky."))
@@ -282,16 +296,31 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun connectChatStream(threadId: String, sinceMessageId: String) {
+    private fun connectChatStream(threadId: String, sinceMessageId: String, assistantMessageId: String) {
         chatStreamJob?.cancel()
         chatStreamJob = viewModelScope.launch {
             container.aiChat.messageStream(threadId, sinceMessageId).collect { event ->
-                if (event.data.isNotBlank()) {
-                    _state.update {
-                        it.copy(chatMessages = it.chatMessages + ChatMessage("ai-${System.currentTimeMillis()}", "ASSISTANT", event.data))
-                    }
+                val payload = runCatching {
+                    chatJson.decodeFromString<ChatStreamPayload>(event.data)
+                }.getOrNull() ?: return@collect
+
+                when (payload.type.uppercase()) {
+                    "TOKEN" -> appendChatText(assistantMessageId, payload.delta.orEmpty())
+                    "ERROR" -> appendChatText(
+                        assistantMessageId,
+                        payload.message ?: "Sparky could not complete the response. Please try again."
+                    )
                 }
             }
+        }
+    }
+
+    private fun appendChatText(messageId: String, text: String) {
+        if (text.isBlank()) return
+        _state.update { state ->
+            state.copy(chatMessages = state.chatMessages.map { message ->
+                if (message.id == messageId) message.copy(content = message.content + text) else message
+            })
         }
     }
 

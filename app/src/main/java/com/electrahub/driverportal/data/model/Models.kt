@@ -316,6 +316,13 @@ data class SendMessageResponse(
     val messageId: String
 )
 
+@Serializable
+data class ChatStreamPayload(
+    val type: String = "",
+    val delta: String? = null,
+    val message: String? = null
+)
+
 data class ChatMessage(
     val id: String,
     val role: String,
