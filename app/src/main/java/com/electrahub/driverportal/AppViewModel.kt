@@ -40,6 +40,7 @@ data class DriverPortalUiState(
     val notifications: List<DriverNotification> = emptyList(),
     val chatMessages: List<ChatMessage> = emptyList(),
     val chatThreadId: String? = null,
+    val chatThinking: Boolean = false,
     val userLatitude: Double? = null,
     val userLongitude: Double? = null
 )
@@ -262,10 +263,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun sendChatMessage(content: String) {
         val trimmed = content.trim()
-        if (trimmed.isEmpty()) return
+        if (trimmed.isEmpty() || _state.value.chatThinking) return
         val current = _state.value
         val localMessage = ChatMessage("local-${System.currentTimeMillis()}", "USER", trimmed)
-        _state.update { it.copy(chatMessages = it.chatMessages + localMessage) }
+        _state.update { it.copy(chatMessages = it.chatMessages + localMessage, chatThinking = true) }
         viewModelScope.launch {
             runCatching {
                 val activeSession = current.activeSession
@@ -290,7 +291,10 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 connectChatStream(response.threadId, response.messageId, assistantMessageId)
             }.onFailure { error ->
                 _state.update {
-                    it.copy(chatMessages = it.chatMessages + ChatMessage("error-${System.currentTimeMillis()}", "ASSISTANT", error.message ?: "Unable to reach Sparky."))
+                    it.copy(
+                        chatMessages = it.chatMessages + ChatMessage("error-${System.currentTimeMillis()}", "ASSISTANT", error.message ?: "Unable to reach Sparky."),
+                        chatThinking = false
+                    )
                 }
             }
         }
@@ -299,18 +303,26 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private fun connectChatStream(threadId: String, sinceMessageId: String, assistantMessageId: String) {
         chatStreamJob?.cancel()
         chatStreamJob = viewModelScope.launch {
-            container.aiChat.messageStream(threadId, sinceMessageId).collect { event ->
-                val payload = runCatching {
-                    chatJson.decodeFromString<ChatStreamPayload>(event.data)
-                }.getOrNull() ?: return@collect
+            try {
+                container.aiChat.messageStream(threadId, sinceMessageId).collect { event ->
+                    val payload = runCatching {
+                        chatJson.decodeFromString<ChatStreamPayload>(event.data)
+                    }.getOrNull() ?: return@collect
 
-                when (payload.type.uppercase()) {
-                    "TOKEN" -> appendChatText(assistantMessageId, payload.delta.orEmpty())
-                    "ERROR" -> appendChatText(
-                        assistantMessageId,
-                        payload.message ?: "Sparky could not complete the response. Please try again."
-                    )
+                    when (payload.type.uppercase()) {
+                        "TOKEN" -> appendChatText(assistantMessageId, payload.delta.orEmpty())
+                        "ERROR" -> {
+                            appendChatText(
+                                assistantMessageId,
+                                payload.message ?: "Sparky could not complete the response. Please try again."
+                            )
+                            _state.update { it.copy(chatThinking = false) }
+                        }
+                        "DONE" -> _state.update { it.copy(chatThinking = false) }
+                    }
                 }
+            } finally {
+                _state.update { it.copy(chatThinking = false) }
             }
         }
     }
