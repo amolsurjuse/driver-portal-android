@@ -43,10 +43,14 @@ class StationRepository(
     suspend fun all(page: Int = 0, size: Int = 50): List<StationLocation> =
         discover(limit = size, offset = page * size)
 
+    suspend fun search(query: String, limit: Int = 50): List<StationLocation> =
+        discover(search = query, limit = limit)
+
     private suspend fun discover(
         latitude: Double? = null,
         longitude: Double? = null,
         radiusKm: Double? = null,
+        search: String? = null,
         limit: Int = 50,
         offset: Int = 0
     ): List<StationLocation> {
@@ -56,13 +60,16 @@ class StationRepository(
             latitude?.let { add("latitude: $it") }
             longitude?.let { add("longitude: $it") }
             radiusKm?.let { add("radiusKm: $it") }
+            search?.trim()?.takeIf(String::isNotEmpty)?.let {
+                add("search: \"${escapeGraphQlString(it)}\"")
+            }
         }.joinToString(", ")
         val query = """
             query {
               ocpiChargers($arguments) {
                 countryCode chargerId chargerName status
                 location {
-                  ocpiLocationId name
+                  ocpiLocationId name address city
                   coordinates { latitude longitude }
                 }
                 pricing {
@@ -92,6 +99,12 @@ class StationRepository(
         return groupByLocation(response.data?.ocpiChargers.orEmpty())
     }
 
+    private fun escapeGraphQlString(value: String): String = value
+        .replace("\\", "\\\\")
+        .replace("\"", "\\\"")
+        .replace("\n", "\\n")
+        .replace("\r", "\\r")
+
     private fun groupByLocation(chargers: List<OcpiCharger>): List<StationLocation> =
         chargers
             .filter { it.location?.coordinates?.latitude != null && it.location.coordinates.longitude != null }
@@ -103,7 +116,8 @@ class StationRepository(
                 StationLocation(
                     id = locationId,
                     name = location.name?.takeIf(String::isNotBlank) ?: first.chargerName ?: first.chargerId,
-                    address = location.name.orEmpty(),
+                    address = location.address ?: location.name.orEmpty(),
+                    city = location.city.orEmpty(),
                     countryCode = first.countryCode,
                     latitude = requireNotNull(location.coordinates.latitude),
                     longitude = requireNotNull(location.coordinates.longitude),

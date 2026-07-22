@@ -32,6 +32,8 @@ data class OcpiCharger(
 data class OcpiLocation(
     val ocpiLocationId: String? = null,
     val name: String? = null,
+    val address: String? = null,
+    val city: String? = null,
     val coordinates: OcpiCoordinates
 )
 

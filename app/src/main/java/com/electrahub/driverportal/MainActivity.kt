@@ -190,6 +190,7 @@ private fun DriverPortalApp(
                     loading = state.loading,
                     error = state.stationError,
                     onRefresh = viewModel::refreshStations,
+                    onSearchStations = viewModel::searchStations,
                     onToggleFavorite = viewModel::toggleFavoriteStation,
                     onStartCharging = viewModel::startCharging,
                     onAuthenticate = { showAuthSheet = true }

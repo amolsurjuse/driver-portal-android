@@ -162,6 +162,30 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             .onFailure { keepSampleStations(it) }
     }
 
+    fun searchStations(query: String) {
+        val term = query.trim()
+        if (term.isEmpty()) {
+            refreshStations()
+            return
+        }
+
+        viewModelScope.launch {
+            _state.update { it.copy(loading = true, stationError = null) }
+            runCatching { container.stations.search(term) }
+                .onSuccess { stations ->
+                    _state.update { it.copy(stations = stations, loading = false, stationError = null) }
+                }
+                .onFailure {
+                    _state.update {
+                        it.copy(
+                            loading = false,
+                            stationError = "Unable to search chargers. Please try again."
+                        )
+                    }
+                }
+        }
+    }
+
     fun refreshChargerPreferences() = viewModelScope.launch {
         if (!_state.value.authenticated) return@launch
         runCatching { container.chargerPreferences.preferences() }

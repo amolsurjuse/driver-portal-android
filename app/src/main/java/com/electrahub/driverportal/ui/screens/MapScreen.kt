@@ -4,13 +4,17 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Navigation
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -18,6 +22,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.electrahub.driverportal.data.model.ConnectorSummary
 import com.electrahub.driverportal.data.model.StationLocation
@@ -36,11 +41,17 @@ fun MapScreen(
     loading: Boolean,
     error: String?,
     onRefresh: () -> Unit,
+    onSearchStations: (String) -> Unit,
     onToggleFavorite: (StationLocation) -> Unit,
     onStartCharging: (StationLocation, ConnectorSummary) -> Unit,
     onAuthenticate: () -> Unit
 ) {
     var selectedList by remember { mutableStateOf(ChargerListMode.Nearby) }
+    var searchQuery by remember { mutableStateOf("") }
+    val submitGlobalSearch = {
+        selectedList = ChargerListMode.Nearby
+        onSearchStations(searchQuery)
+    }
     LaunchedEffect(authenticated) {
         if (!authenticated) selectedList = ChargerListMode.Nearby
     }
@@ -57,7 +68,44 @@ fun MapScreen(
     ) {
         item {
             SectionHeader(selectedList.title) {
-                TextButton(onClick = onRefresh) { Text("Refresh") }
+                TextButton(onClick = {
+                    searchQuery = ""
+                    onRefresh()
+                }) { Text("Refresh") }
+            }
+        }
+        item {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    label = { Text("Search chargers worldwide") },
+                    placeholder = { Text("City, country, station, or charger ID") },
+                    trailingIcon = {
+                        if (searchQuery.isNotBlank()) {
+                            Row {
+                                IconButton(onClick = submitGlobalSearch) {
+                                    Icon(Icons.Default.Search, contentDescription = "Search chargers worldwide")
+                                }
+                                IconButton(onClick = {
+                                    searchQuery = ""
+                                    onRefresh()
+                                }) {
+                                    Icon(Icons.Default.Close, contentDescription = "Clear charger search")
+                                }
+                            }
+                        }
+                    },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { submitGlobalSearch() })
+                )
+                Text(
+                    "Search covers all ElectraHub countries, while nearby results stay local.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
         if (authenticated) {
@@ -140,7 +188,7 @@ private fun StationCard(
     val context = LocalContext.current
     var selectedConnector by remember(station.id) { mutableStateOf(station.connectors.firstOrNull()) }
     val stationAddress = remember(station) {
-        listOf(station.address, station.city, station.state)
+        listOf(station.address, station.city, station.state, station.countryCode.orEmpty())
             .filter(String::isNotBlank)
             .distinct()
             .joinToString(", ")
