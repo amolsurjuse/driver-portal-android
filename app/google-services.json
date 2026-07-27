@@ -1,13 +1,13 @@
 {
   "project_info": {
-    "project_number": "615539732431",
-    "project_id": "electra-hub",
-    "storage_bucket": "electra-hub.firebasestorage.app"
+    "project_number": "802263488867",
+    "project_id": "electrahub-87dec",
+    "storage_bucket": "electrahub-87dec.firebasestorage.app"
   },
   "client": [
     {
       "client_info": {
-        "mobilesdk_app_id": "1:615539732431:android:6b9bb9b63f94d6e332acba",
+        "mobilesdk_app_id": "1:802263488867:android:dd541907b6df1e3c0b5b56",
         "android_client_info": {
           "package_name": "com.electrahub.driverportal"
         }
@@ -15,7 +15,7 @@
       "oauth_client": [],
       "api_key": [
         {
-          "current_key": "AIzaSyCxh74Htra_L7-b5XqQRloMat6vaTFWCV0"
+          "current_key": "AIzaSyCUziRi13u4Etzw-Y89HYpVSOB-WmTuwGw"
         }
       ],
       "services": {
